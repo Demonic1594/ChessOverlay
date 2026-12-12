@@ -47,27 +47,31 @@ object PositionDecoder {
         val logp = Array(64) { d -> DoubleArray(Fen.CLASSES.length) { c -> ln(maxOf(probs[d][c].toDouble(), 1e-6)) } }
         val plain = (0 until 64).sumOf { d -> logp[d].max() }
 
+        // Every position a game can reach from the last one: none, a move of the side to move or of the other, a move each.
+        // Found once, for both ways round the board may be drawn.
+        class Candidate(val board: Board, val moves: List<String>)
+        val candidates = ArrayList<Candidate>(1400)
+        candidates += Candidate(prev, emptyList())
+        for (white in listOf(whiteToMove, !whiteToMove)) {
+            for (m in prev.legalMoves(white)) {
+                val one = prev.copy().also { it.play(m) }
+                candidates += Candidate(one, listOf(m))
+                if (white == whiteToMove) {
+                    for (r in one.legalMoves(!white)) candidates += Candidate(one.copy().also { it.play(r) }, listOf(m, r))
+                }
+            }
+        }
+
         var best: Reading? = null
         var bestL = Double.NEGATIVE_INFINITY
         for (black in listOf(blackAtBottom, !blackAtBottom)) {
             val cost = if (black == blackAtBottom) 0.0 else FLIP_COST
-            fun score(b: Board): Double {
+            for (c in candidates) {
                 var l = -cost
-                for (sq in 0 until 64) l += logp[drawnIndex(sq, black)][Fen.classOf(b[sq])]
-                return l
-            }
-            fun offer(b: Board, moves: List<String>) {
-                val l = score(b)
-                if (l > bestL) { bestL = l; best = Reading(b, black, moves) }
-            }
-            offer(prev, emptyList())
-            for (white in listOf(whiteToMove, !whiteToMove)) {
-                for (m in prev.legalMoves(white)) {
-                    val one = prev.copy().also { it.play(m) }
-                    offer(one, listOf(m))
-                    if (white == whiteToMove) {
-                        for (r in one.legalMoves(!white)) offer(one.copy().also { it.play(r) }, listOf(m, r))
-                    }
+                for (sq in 0 until 64) l += logp[drawnIndex(sq, black)][Fen.classOf(c.board[sq])]
+                if (l > bestL) {
+                    bestL = l
+                    best = Reading(c.board, black, c.moves)
                 }
             }
         }

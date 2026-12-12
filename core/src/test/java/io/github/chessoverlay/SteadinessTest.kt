@@ -47,6 +47,22 @@ class SteadinessTest {
         assertEquals(1, PvCollector(1).add(pv(1, 1, "e2e4"))!!.size)
     }
 
+    @Test fun theLinesOfASearchThatEndedAreItsLast() {
+        // From a phone: two legal moves, three lines asked, one second of search. The last and deepest iteration
+        // was dropped for the one before it.
+        val c = PvCollector(3)
+        for (depth in 5..7) {
+            c.add(pv(1, depth, "e1d1"))
+            assertNull(c.add(pv(2, depth, "e1f1")))
+        }
+        assertEquals(listOf(7, 7), c.finish().map { it.depth })
+        // One line asked: every line is a set of its own, and the last is the search's.
+        val one = PvCollector(1)
+        assertEquals(9, one.add(pv(1, 9, "e2e4"))!![0].depth)
+        assertEquals(10, one.add(pv(1, 10, "e2e4"))!![0].depth)
+        assertEquals(listOf(10), one.finish().map { it.depth })
+    }
+
     @Test fun movesFollowHowPiecesMove() {
         val b = Board.fromPlacement("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
         assertTrue(b.canMove(Board.squareOf("e2"), Board.squareOf("e4")))

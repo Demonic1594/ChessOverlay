@@ -79,7 +79,9 @@ class DeviceTest {
     /** The Positions card with a position and two kept ones. The overlay needs a screen to capture, so the position is put where it leaves its last one. */
     @Test fun positionsCard() {
         val p = Analyst.Position("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", true, 3, "+0.4", 24,
-            "3. Bb5 a6 4. Ba4 Nf6")
+            "3. Bb5 a6 4. Ba4 Nf6", game = "[Event \"ChessOverlay\"]\n[Site \"Read from the screen\"]\n[Date \"2026.11.24\"]\n" +
+                "[Round \"-\"]\n[White \"?\"]\n[Black \"?\"]\n[Result \"*\"]\n\n1. e4 e5 2. Nf3 Nc6 *\n",
+            gameMoves = "1. e4 e5 2. Nf3 Nc6", accuracy = "White 93% · Black 97% (2 and 2 moves graded)")
         OverlayService.lastPosition = p
         KeptPositions.clear(ctx)
         KeptPositions.add(ctx, p)

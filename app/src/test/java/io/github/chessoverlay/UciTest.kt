@@ -25,6 +25,10 @@ class UciTest {
         assertEquals(listOf("Solid", "Normal", "Risky"), combo.vars)
         // Words that look like keywords inside a name.
         assertEquals("Use default min", UciOption.parse("option name Use default min type check default true")!!.name)
+        // A string's default runs to the end of the line, whatever words are in it.
+        assertEquals("/data/var/max weights.bin", UciOption.parse("option name WeightsFile type string default /data/var/max weights.bin")!!.default)
+        assertEquals("max", UciOption.parse("option name SyzygyPath type string default max")!!.default)
+        assertEquals("", UciOption.parse("option name SyzygyPath type string default")!!.default)
         assertNull(UciOption.parse("id name Stockfish"))
     }
 
@@ -37,6 +41,8 @@ class UciTest {
         assertEquals("M3", m.scoreText(whiteToMove = false))
         assertNull(PvLine.parse("info depth 12 score cp 20 lowerbound nodes 5 pv e2e4"))
         assertNull(PvLine.parse("info string NNUE evaluation using nn.nnue"))
+        // A message may hold any word.
+        assertNull(PvLine.parse("info string smother mate in 3 proven at pv depth 5"))
     }
 
     /** Runs a real engine if ENGINE (env) points at one, e.g. a host build of Smotherfish. */

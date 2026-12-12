@@ -154,9 +154,19 @@ class MainActivity : AppCompatActivity() {
             val p = OverlayService.lastPosition ?: return@buttons
             if (i == 0) analyseOnTheWeb(p.fen) else { KeptPositions.add(this, p); toast("Kept"); showPosition() }
         }
+        // The game as it was followed, as a PGN (see GameRecord): copied, or handed to an app that reads one.
+        Rows(findViewById(R.id.gameActions)).buttons(listOf("Copy game (PGN)", "Share game")) { i ->
+            val game = OverlayService.lastPosition?.game ?: run { toast("No game followed yet"); return@buttons }
+            if (i == 0) copy("ChessOverlay game", game)
+            else startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "ChessOverlay game")
+                putExtra(Intent.EXTRA_TEXT, game)
+            }, "Share the game"))
+        }
     }
 
-    /** The position the overlay saw last (its board with the engine's arrows, its FEN and line), and the kept ones. */
+    /** The position the overlay saw last (its board with the engine's arrows, its FEN and line), the game as it was followed, and the kept ones. */
     private fun showPosition() {
         val p = OverlayService.lastPosition
         val board = p?.let { try { Board.fromPlacement(it.fen.split(' ')[0]) } catch (_: Exception) { null } }
@@ -169,13 +179,22 @@ class MainActivity : AppCompatActivity() {
             title.text = p.side + if (p.expected) " (expected)" else ""
             detail.text = listOfNotNull(p.moveNumber?.let { "move $it" }, p.score?.let { "eval $it" },
                 if (p.depth > 0) "depth ${p.depth}" else null).joinToString(" · ") + (if (p.line.isNotEmpty()) "\n${p.line}" else "")
-            findViewById<TextView>(R.id.positionFen).text = p.fen
+            findViewById<TextView>(R.id.positionFen).show(p.fen)
             preview.shown = PreviewBoardView.Shown(board, p.whiteToMove, p.pv.takeIf { it.isNotEmpty() }?.let { PvLine(1, p.depth,
                 p.whiteCp?.let { c -> if (p.whiteToMove) c else -c }, p.whiteMate?.let { m -> if (p.whiteToMove) m else -m }, it) })
         } else {
             title.text = "No position yet"
             detail.text = "The overlay's last position appears here."
             preview.shown = null
+        }
+        // The game followed so far: its moves with the engine's marks (?! inaccuracy, ? mistake, ?? blunder), and how accurate each side was.
+        val game = findViewById<View>(R.id.game)
+        game.visibility = if (p?.game != null) View.VISIBLE else View.GONE
+        if (p?.game != null) {
+            findViewById<TextView>(R.id.gameMoves).show(p.gameMoves)
+            val accuracy = findViewById<TextView>(R.id.gameAccuracy)
+            accuracy.visibility = if (p.accuracy != null) View.VISIBLE else View.GONE
+            accuracy.show("Accuracy · " + p.accuracy)
         }
         // The positions kept: one row each, and what to do with all of them.
         val kept = KeptPositions.all(this)
@@ -307,7 +326,8 @@ class MainActivity : AppCompatActivity() {
                     "An engine file: any arm64 UCI engine (Stockfish, Komodo, lc0 with a Maia network…).",
                 "POSITION",
                 "The position the overlay saw last, with its FEN and the engine's line: copy either, analyse it online " +
-                    "(lichess.org), or keep it; kept positions are shared as text.",
+                    "(lichess.org), or keep it; kept positions are shared as text. The game the overlay followed is there as a " +
+                    "PGN, its moves marked where the engine found them wanting (?! inaccuracy, ? mistake, ?? blunder), to copy or share.",
                 "WHEN SOMETHING IS WRONG",
                 "No lines: Test the engine. A read gone wrong: Copy the debug log, and share the last misread screen. " +
                     "Test recognition says how long a read takes on this phone and keeps the fastest way that reads right.",
@@ -471,6 +491,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    /**
+     * Shows `text` where it is not shown already. The position card is
+     * redrawn as the game goes on (twice a second while the screen shows);
+     * setting a text that a finger is selecting would end the selection.
+     */
+    private fun TextView.show(text: CharSequence) {
+        if (this.text.toString() != text.toString()) this.text = text
+    }
 
     @Deprecated("Activity result API kept simple on purpose")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

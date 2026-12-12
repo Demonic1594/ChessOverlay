@@ -23,9 +23,12 @@ object Fen {
         return sb.toString()
     }
 
-    private fun expand(p: String) = p.replace(Regex("[2-8]")) { "1".repeat(it.value.toInt()) }
+    private val EXPAND = Regex("[2-8]")
+    private val COMPRESS = Regex("1{2,8}")
 
-    private fun compress(p: String) = p.replace(Regex("1{2,8}")) { it.value.length.toString() }
+    private fun expand(p: String) = p.replace(EXPAND) { "1".repeat(it.value.toInt()) }
+
+    private fun compress(p: String) = p.replace(COMPRESS) { it.value.length.toString() }
 
     fun flip(p: String): String =
         compress(expand(p).split('/').reversed().joinToString("/") { it.reversed() })

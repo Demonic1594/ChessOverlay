@@ -2,7 +2,7 @@
 a phone), with the standalone Kotlin compiler: in seconds, without a CI run.
 
     python3 tools/compile.py          # core, the app, its JVM tests and its Android tests
-    python3 tools/compile.py --run    # then run core's tests too
+    python3 tools/compile.py --run    # then run core's tests, and the app's that need no models
 
 It needs a JDK (17 or later) and puts about 300 MB under build/toolchain: the
 Kotlin compiler, Android's android.jar (platform 35; its checksum is checked)
@@ -20,6 +20,7 @@ import io
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -197,6 +198,14 @@ def stub_r():
 NOT_RUN = ("OverlayPreviewTest",)
 
 
+def test_classes(root):
+    """The classes defined by the test files under `root`, by name."""
+    found = []
+    for f in sorted((REPO / root).rglob("*.kt")):
+        found += [f"io.github.chessoverlay.{n}" for n in re.findall(r"^class (\w+)\b", f.read_text(), re.M) if n not in NOT_RUN]
+    return found
+
+
 def sources():
     found = []
     for root in ("core/src/main/java", "app/src/main/java", "app/src/test/java", "app/src/androidTest/java"):
@@ -206,14 +215,16 @@ def sources():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--run", action="store_true", help="also run core's tests")
+    ap.add_argument("--run", action="store_true", help="also run core's tests, and the app's that need no models, engine or device")
     ap.add_argument("--jvm-arg", action="append", default=[], help="for the compiler's JVM, e.g. -XX:+UseSerialGC")
     args = ap.parse_args()
     TOOLCHAIN.mkdir(parents=True, exist_ok=True)
     compiler = kotlinc()
     cp = [android_jar()] + libraries()
     out = TOOLCHAIN / "classes"
-    out.mkdir(exist_ok=True)
+    # A class that no longer has a source must not live on here and answer for it.
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
     files = sources()
     print(f"compiling {len(files)} Kotlin files with {len(cp)} libraries")
     base = [str(compiler / "bin/kotlinc"), "-jvm-target", "17", "-no-reflect", "-nowarn"]
@@ -226,20 +237,31 @@ def main():
     libs = TOOLCHAIN / "libs"
     tests = sorted((REPO / "core/src/test/java").rglob("*.kt"))
     test_out = TOOLCHAIN / "test-classes"
-    test_out.mkdir(exist_ok=True)
+    shutil.rmtree(test_out, ignore_errors=True)
+    test_out.mkdir()
     print(f"compiling {len(tests)} of core's test files")
     if subprocess.run(base + ["-classpath", f"{out}:{libs}/junit-4.13.2.jar:{libs}/hamcrest-core-1.3.jar",
-                              "-d", str(test_out)] + [str(f) for f in tests]).returncode:
+                               "-d", str(test_out)] + [str(f) for f in tests]).returncode:
         sys.exit(1)
-    classes = []
-    for f in tests:
-        classes += [f"io.github.chessoverlay.{n}" for n in re.findall(r"^class (\w+)\b", f.read_text(), re.M) if n not in NOT_RUN]
-    print(f"running core's tests ({len(classes)} classes; not {", ".join(NOT_RUN)}: it needs fonts)")
     stdlib = next((compiler / "lib").glob("kotlin-stdlib.jar"))
     java = str(pathlib.Path(os.environ["JAVA_HOME"]) / "bin/java") if os.environ.get("JAVA_HOME") else "java"
-    sys.exit(subprocess.run([java] + args.jvm_arg + ["-Djava.awt.headless=true", "-Dpreview.dir=" + str(TOOLCHAIN / "preview"),
-                                                     "-cp", f"{test_out}:{out}:{stdlib}:{libs}/junit-4.13.2.jar:{libs}/hamcrest-core-1.3.jar",
-                                                     "org.junit.runner.JUnitCore"] + classes).returncode)
+    junit = f"{libs}/junit-4.13.2.jar:{libs}/hamcrest-core-1.3.jar"
+
+    def run_tests(what, classes, cp, *props):
+        if not classes:
+            return 0
+        print(f"running {what}")
+        return subprocess.run([java] + args.jvm_arg + [f"-D{p}" for p in props] + ["-cp", cp, "org.junit.runner.JUnitCore"] + classes).returncode
+
+    core_classes = test_classes("core/src/test/java")
+    code = run_tests(f"core's tests ({len(core_classes)} classes; not {", ".join(NOT_RUN)}: it needs fonts)", core_classes,
+                     f"{test_out}:{out}:{stdlib}:{junit}", "java.awt.headless=true", "preview.dir=" + str(TOOLCHAIN / "preview"))
+    if code:
+        sys.exit(code)
+    # The app's tests are in the same classes as the app itself. Those that need models, an engine
+    # or a device are switched on by environment variables (MODELS, ENGINE, ...) and skip without them.
+    sys.exit(run_tests("the app's tests that need no models, engine or device", test_classes("app/src/test/java"),
+                       f"{out}:{stdlib}:{junit}:{REPO}/app/src/test/resources", "java.awt.headless=true"))
 
 
 if __name__ == "__main__":

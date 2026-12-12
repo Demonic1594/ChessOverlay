@@ -24,20 +24,33 @@ class VisionTest {
     }
 
     @Test fun resizeMatchesPillow() {
-        val src = load("sample1.png")
         for ((w, h) in listOf(256 to 256, 320 to 320, 97 to 131, 700 to 500)) {
-            val mine = src.resize(w, h)
-            val ref = load("resize_sample1_${w}x$h.png")
-            var maxDiff = 0
-            var differing = 0
-            for (i in mine.px.indices) {
-                var d = 0
-                for (s in intArrayOf(16, 8, 0)) d = maxOf(d, abs(((mine.px[i] shr s) and 0xff) - ((ref.px[i] shr s) and 0xff)))
-                if (d > 0) differing++
-                maxDiff = maxOf(maxDiff, d)
-            }
-            assertTrue("${w}x$h: max channel difference $maxDiff ($differing pixels)", maxDiff <= 1)
+            val mine = load("sample1").resize(w, h)
+            val ref = load("resize_sample1_${w}x$h")
+            assertTrue("$w x $h: max channel difference ${maxDifference(mine, ref)}", maxDifference(mine, ref) <= 1)
         }
+    }
+
+    /** The input the locator is given: the screen at the top-left of a black square, 320 x 320, as chessimg2pos's letterbox makes it. */
+    @Test fun letterboxMatchesPillow() {
+        for (name in listOf("screen1", "screen2_flipped")) {
+            val mine = load(name).letterbox(320)
+            val ref = load("letterbox_${name}_320")
+            assertEquals(320, mine.w)
+            assertEquals(320, mine.h)
+            assertTrue("$name: max channel difference ${maxDifference(mine, ref)}", maxDifference(mine, ref) <= 1)
+        }
+    }
+
+    private fun maxDifference(mine: Img, ref: Img): Int {
+        assertTrue("the same size", mine.w == ref.w && mine.h == ref.h)
+        var maxDiff = 0
+        for (i in mine.px.indices) {
+            var d = 0
+            for (s in intArrayOf(16, 8, 0)) d = maxOf(d, abs(((mine.px[i] shr s) and 0xff) - ((ref.px[i] shr s) and 0xff)))
+            maxDiff = maxOf(maxDiff, d)
+        }
+        return maxDiff
     }
 
     /** Needs MODELS (env) = a folder with board.onnx and locator.onnx. */

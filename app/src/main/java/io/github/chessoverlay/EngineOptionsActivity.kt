@@ -61,7 +61,8 @@ class EngineOptionsActivity : AppCompatActivity() {
 
     private fun build(id: String, engineName: String, opts: List<UciOption>) {
         findViewById<TextView>(R.id.engineName).text = engineName
-        done("Changes apply the next time you start the overlay. The app sets MultiPV and UCI_AnalyseMode itself.")
+        done("Changes apply the next time you start the overlay. The app sets MultiPV and UCI_AnalyseMode itself, " +
+            "and Hash by the phone's memory unless you set it.")
         val filter = findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.filter)
         filter.visibility = View.VISIBLE
         filter.editText?.addTextChangedListener(object : android.text.TextWatcher {

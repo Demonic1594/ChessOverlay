@@ -2,6 +2,7 @@ package io.github.chessoverlay.overlay
 
 import io.github.chessoverlay.DebugLog
 import io.github.chessoverlay.chess.Board
+import io.github.chessoverlay.chess.GameRecord
 import io.github.chessoverlay.engine.AnalysisUpdate
 import io.github.chessoverlay.engine.Continuation
 import io.github.chessoverlay.engine.EngineHost
@@ -12,17 +13,25 @@ import io.github.chessoverlay.vision.BoardTracker
 import io.github.chessoverlay.vision.Img
 import io.github.chessoverlay.vision.Recognizer
 import io.github.chessoverlay.vision.plausibleBoard
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
  * Screen image -> board (BoardTracker) -> engine (EngineHost) -> OverlayState.
  * Called from one worker thread; engine updates arrive on the engine thread
- * and are matched to the position they belong to by request id.
+ * and are matched to the position they belong to by request id. The game
+ * the tracker keeps is touched on the worker thread only; what the engine's
+ * thread finds of a move (its grade) is handed over to it through [onWorker].
  */
 class Analyst(
     private val recognizer: Recognizer,
     private val engine: EngineHost,
+    /** Asks for a task to be run on the worker thread at once (without one: at the worker's next read). */
+    private val onWorker: ((() -> Unit) -> Unit)? = null,
     private val onState: (OverlayState) -> Unit,
 ) {
     var lines = 3
@@ -76,6 +85,12 @@ class Analyst(
         val whiteMate: Int? = null,
         /** The line is what the engine expected of this position, from its line for the one before. */
         val expected: Boolean = false,
+        /** The game as followed so far, as a PGN with the engine's marks on the moves it graded; null before a move was seen. */
+        val game: String? = null,
+        /** The game's moves with their numbers and marks, as the app lists them. */
+        val gameMoves: String = "",
+        /** Lichess's accuracy of each side over the moves graded, when any was: "White 91% · Black 84% (14 and 13 moves)". */
+        val accuracy: String? = null,
     ) {
         val side: String get() = if (whiteToMove) "White to move" else "Black to move"
 
@@ -94,9 +109,11 @@ class Analyst(
         val top = s.lines.firstOrNull()
         val white = s.whiteToMove
         fun white(i: Int?) = i?.let { if (white) it else -it }
-        Position(b.fen(white), white, s.moveNumber, top?.let { CardLayer.shortScore(it, white) },
+        Position(b.fen(white, s.moveNumber ?: 1), white, s.moveNumber, top?.let { CardLayer.shortScore(it, white) },
             top?.depth ?: 0, top?.let { b.lineText(it.pv, white, 8, s.moveNumber ?: 1) } ?: "",
-            top?.pv ?: emptyList(), white(top?.scoreCp), white(top?.mate), s.provisional)
+            top?.pv ?: emptyList(), white(top?.scoreCp), white(top?.mate), s.provisional,
+            game = record?.takeIf { it.moves.isNotEmpty() }?.pgn(DATE_FORMAT.format(Date())),
+            gameMoves = record?.movetext(marks = true) ?: "", accuracy = accuracy)
     }
 
     /** Engine results, from the engine thread. */
@@ -141,8 +158,11 @@ class Analyst(
         var mark = s.lastMove
         val p = pendingGrade
         if (p != null && top != null && (top.depth >= 10 || u.finished)) {
-            mark = grade(p, top, s.whiteToMove)
+            val g = Grade.of(p.bestBefore, p.whiteBefore, top, s.whiteToMove, p.bestBefore.pv.firstOrNull() == p.move)
+            mark = MoveMark(Board.squareOf(p.move.substring(2, 4)), g.label, g.color)
             pendingGrade = null
+            // The game's record is the tracker's, and the tracker is touched on the worker thread only.
+            toWorker { tracker.grade(p.move, g); refreshRecord() }
         }
         // Lines arriving end "Analysing…" and "restarting…"; other messages stay until the next position.
         val passing = s.status == ANALYSING || s.status.startsWith("Engine ")
@@ -176,6 +196,45 @@ class Analyst(
     /** The position analysed from a move seen at once, until look() has checked it. */
     private var fastShown: BoardTracker.Result.Position? = null
 
+    /** Tasks handed over from the engine's thread, for the worker thread to run (the tracker is touched there only). */
+    private val handed = ConcurrentLinkedQueue<() -> Unit>()
+
+    /** Hands a task to the worker thread: at once where a way to it was given, else at its next read. Any thread. */
+    private fun toWorker(task: () -> Unit) {
+        handed.add(task)
+        onWorker?.invoke { runHanded() }
+    }
+
+    private fun runHanded() {
+        while (true) {
+            val task = handed.poll() ?: break
+            try {
+                task()
+            } catch (e: Throwable) {
+                // What was found of a move is for the record only: losing it must not cost a read.
+                DebugLog.e(TAG, "a grade could not be kept", e)
+            }
+        }
+    }
+
+    /** The game as followed so far and what the engine found of its moves, for the app's position card. Worker thread. */
+    @Volatile private var record: GameRecord? = null
+    @Volatile private var accuracy: String? = null
+
+    /** Builds the record again from the tracker. It is a by-product of reading the board: a fault in it is logged, nothing more. */
+    private fun refreshRecord() {
+        try {
+            val r = tracker.record()
+            val a = r?.accuracy()
+            accuracy = if (a == null || (a.white == null && a.black == null)) null else listOfNotNull(
+                a.white?.let { "White ${Math.round(it)}%" }, a.black?.let { "Black ${Math.round(it)}%" }
+            ).joinToString(" · ") + " (${a.whiteMoves} and ${a.blackMoves} moves graded)"
+            record = r
+        } catch (e: Throwable) {
+            DebugLog.e(TAG, "the game's record could not be made", e)
+        }
+    }
+
     /**
      * Analyse at once the move(s) the changed squares show (see
      * BoardTracker.explainChange), before the recognizer: look() then reads
@@ -184,7 +243,14 @@ class Analyst(
      * move explains the change (the recognizer decides alone).
      */
     @Synchronized
-    fun fastLook(px: IntArray, cover: BoardTracker.Cover?): Boolean {
+    fun fastLook(px: IntArray, cover: BoardTracker.Cover?): Boolean = try {
+        runHanded()
+        fastLookNow(px, cover)
+    } finally {
+        refreshRecord()
+    }
+
+    private fun fastLookNow(px: IntArray, cover: BoardTracker.Cover?): Boolean {
         if (sideOverride != null) return false   // a side set by hand: every reading goes by it
         val t0 = System.nanoTime()
         val moves = tracker.explainChange(px, cover) ?: return false
@@ -200,6 +266,7 @@ class Analyst(
     fun dropFast() {
         fastShown = null
         tracker.abandonFast()
+        refreshRecord()
     }
 
     /**
@@ -207,7 +274,14 @@ class Analyst(
      * mode: failures are logged, not shown, and the last analysis stays.
      */
     @Synchronized
-    fun look(img: Img, auto: Boolean, forceLocate: Boolean = false): Look {
+    fun look(img: Img, auto: Boolean, forceLocate: Boolean = false): Look = try {
+        runHanded()
+        read(img, auto, forceLocate)
+    } finally {
+        refreshRecord()
+    }
+
+    private fun read(img: Img, auto: Boolean, forceLocate: Boolean): Look {
         // A move seen at once is judged from the position before it.
         val fast = fastShown
         fastShown = null
@@ -339,8 +413,9 @@ class Analyst(
         if (requestId != -1L && s.board?.placement() == board.placement() && s.whiteToMove == white) return
         stabilizer = LineStabilizer(arrows, pathPlies)
         val bestBefore = best
-        pendingGrade = if (annotate && move != null && previous != null && bestBefore != null &&
-            previousWhite != white) Pending(move, previous, bestBefore, previousWhite) else null
+        // A move the player was forced to is not graded.
+        pendingGrade = if (annotate && move != null && previous != null && bestBefore != null && previousWhite != white &&
+            previous.hasChoice(previousWhite)) Pending(move, previous, bestBefore, previousWhite) else null
         best = null
         // In a fast game the first lines cannot wait for deep ones: from depth 4 at once, or shallower ones after
         // a moment; otherwise from depth 8, or after 150 ms (an engine whose depth is capped).
@@ -348,7 +423,7 @@ class Analyst(
         gate.minDepth = if (fast) FAST_MIN_DEPTH else MIN_DEPTH
         gate.waitMs = if (fast) FAST_LINES_MS else FIRST_LINES_MS
         gate.start(System.currentTimeMillis())
-        val fen = board.fen(white)
+        val fen = board.fen(white, tracker.moveNumber ?: 1)
         val over = board.outcome(white)
         if (over != null) {
             // No move to search for: say so instead of asking the engine.
@@ -418,15 +493,11 @@ class Analyst(
     private fun moved(a: List<FloatArray>?, b: List<FloatArray>?): Boolean =
         a == null || b == null || a.indices.any { kotlin.math.abs(a[it][0] - b[it][0]) > 2 || kotlin.math.abs(a[it][1] - b[it][1]) > 2 }
 
-    private fun grade(p: Pending, after: PvLine, whiteNow: Boolean): MoveMark {
-        val sq = Board.squareOf(p.move.substring(2, 4))
-        val playedBest = p.bestBefore.pv.firstOrNull() == p.move
-        return grade(p.bestBefore, p.whiteBefore, after, whiteNow, playedBest, sq)
-    }
-
     companion object {
         private const val TAG = "Analyst"
         const val ANALYSING = OverlayState.ANALYSING
+        /** A PGN's date, where it is written: in `position`, under `lock`. */
+        private val DATE_FORMAT = SimpleDateFormat("yyyy.MM.dd", Locale.US)
         private const val MIN_DEPTH = 8
         /** Squares that differ from the last read beyond which the board itself moved (a move changes 2 to 8). */
         private const val RELOCATE_SQUARES = 12
@@ -440,21 +511,11 @@ class Analyst(
             Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "first-lines").apply { isDaemon = true } }
         }
 
-        /** Grade by the win chance the mover lost (Lichess thresholds). */
+        /** The mark of the move just played on the board (see [Grade], which says how it is judged). */
         fun grade(before: PvLine, whiteBefore: Boolean, after: PvLine, whiteAfter: Boolean,
                   best: Boolean, square: Int): MoveMark {
-            if (best) return MoveMark(square, "★", 0xFF2E9E44.toInt())
-            val e0 = expected(before.whiteScore(whiteBefore))
-            val e1 = expected(after.whiteScore(whiteAfter))
-            val lost = if (whiteBefore) e0 - e1 else e1 - e0
-            // A drop in win chance of 5 / 10 / 15 points is an inaccuracy /
-            // mistake / blunder.
-            return when {
-                lost < 0.05 -> MoveMark(square, "✓", 0xFF2E9E44.toInt())
-                lost < 0.10 -> MoveMark(square, "?!", 0xFFE0B020.toInt())
-                lost < 0.15 -> MoveMark(square, "?", 0xFFE07020.toInt())
-                else -> MoveMark(square, "??", 0xFFD02020.toInt())
-            }
+            val g = Grade.of(before, whiteBefore, after, whiteAfter, best)
+            return MoveMark(square, g.label, g.color)
         }
 
         /** Win expectation for White from a pawn score (see [winChance]). */

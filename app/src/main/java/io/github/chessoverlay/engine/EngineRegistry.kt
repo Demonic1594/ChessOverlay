@@ -99,15 +99,19 @@ class EngineRegistry(private val ctx: Context) {
 
     private fun parseEngineList(p: XmlResourceParser): List<Triple<String, String, List<String>>> {
         val out = mutableListOf<Triple<String, String, List<String>>>()
-        var ev = p.eventType
-        while (ev != XmlPullParser.END_DOCUMENT) {
-            if (ev == XmlPullParser.START_TAG && p.name.equals("engine", ignoreCase = true)) {
-                val name = p.getAttributeValue(null, "name") ?: "engine"
-                val file = p.getAttributeValue(null, "filename")
-                val target = p.getAttributeValue(null, "target") ?: ""
-                if (file != null) out.add(Triple(name, file, target.split('|')))
+        try {
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG && p.name.equals("engine", ignoreCase = true)) {
+                    val name = p.getAttributeValue(null, "name") ?: "engine"
+                    val file = p.getAttributeValue(null, "filename")
+                    val target = p.getAttributeValue(null, "target") ?: ""
+                    if (file != null) out.add(Triple(name, file, target.split('|')))
+                }
+                ev = p.next()
             }
-            ev = p.next()
+        } finally {
+            p.close()
         }
         return out
     }
@@ -116,5 +120,19 @@ class EngineRegistry(private val ctx: Context) {
         const val OEX_ACTION = "intent.chess.provider.ENGINE"
         /** Engines shipped in the APK (file name in jniLibs -> title). */
         val BUNDLED_TITLES = mapOf("libsmotherfish.so" to "Smotherfish (built in)")
+
+        /**
+         * The memory the engine may keep positions in (its `Hash`) when the
+         * user did not set it. Stockfish asks for 16 MB by default, which is
+         * little for a search that goes on for minutes; more costs memory
+         * the phone may want for the app that shows the board. The steps are
+         * a judgment, not a measurement: 256 MB on a phone with 6 GB or
+         * more, 128 MB from 3 GB, and the 64 MB of before on less.
+         */
+        fun hashMb(totalRamBytes: Long): Int = when {
+            totalRamBytes >= 6L shl 30 -> 256
+            totalRamBytes >= 3L shl 30 -> 128
+            else -> 64
+        }
     }
 }

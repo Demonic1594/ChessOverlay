@@ -52,6 +52,8 @@ The code is split so that everything that can be tested on an ordinary JVM is:
 
 `Recognizer.locate` runs the locator model twice. First the whole screen, padded to a square and resized to 320 x 320, gives a rough box. Then a crop with a margin of 10 % around that box is run through the same model, which sharpens the result. The locator's corners are rarely exact, and now and then the box misses a file or a rank of the board.
 
+The square is not made as a picture, which on a phone is 23 MB of mostly black for a screen 1080 by 2400: `Img.letterbox` computes the 320 by 320 input from the screen's rows directly, leaving the black out of every sum. The pixels are the same to the last bit as Pillow's `letterbox` gives (the models were taught on its output), and the work is less: on the ARM machine the development tests ran on, 15 ms where making the square took 24.
+
 ### Refining the edges
 
 `BoardEdges.refine` replaces the located box with the board's own edges, found in the picture:
@@ -103,6 +105,8 @@ A linked position is the last one after its move, so it keeps the castling right
 
 When the board leaves the screen, the tracker is reset but keeps the game.
 
+The rules themselves (`Board`) are checked three ways: by node counts published for positions with every kind of move, against the generator's earlier, simpler form on thousands of positions, and against python-chess on the positions of games it played (the FEN, the legal moves, the notation of each, how the game stands). The development guide says how each is run.
+
 ## Auto mode
 
 `OverlayService` runs the loop on its own thread:
@@ -125,7 +129,9 @@ The overlay's own drawing never covers the points that are compared, and a piece
 - **First lines.** The shallow iterations of a search change their minds every few milliseconds. `FirstLinesGate` holds lines below depth 8 for at most 150 ms (depth 4 and 40 ms in a fast game). They are never dropped: an engine whose depth is capped by a strength limit is shown too.
 - **Steady arrows.** `LineStabilizer` shows a change of the arrows (the first move of each line with one, and the best line's next moves) only once two iterations in a row agree on it, at any depth, or after 700 ms. Scores and depth move with the lines they belong to.
 - **What the engine expected.** When the move played began one of the engine's lines for the position before, `Continuation.after` takes that line without its first move, with the score turned round for the other side, and shows it dimmed until the new search's own lines come.
-- **The grade of the last move.** Once the new position's best line reaches depth 10, the move played is graded by the win chance the mover gave away: the engine's own move is *best*; a loss below 5 points is *good*, below 10 an *inaccuracy*, below 15 a *mistake*, beyond that a *blunder*.
+- **The grade of the last move.** Once the new position's best line reaches depth 10, the move played is graded by the win chance the mover gave away, on Lichess's curve and with its thresholds: the engine's own move is *best*; a loss below 10 points is *good*, from 10 an *inaccuracy*, from 20 a *mistake*, from 30 a *blunder*. A move that was the only legal one is not graded: there was nothing to choose.
+- **The game as a record.** `BoardTracker` keeps the line it followed: each position, the move or two that led to it, and the engine's grade of each move once it is given (the grade comes on the engine's thread, and is handed to the worker thread, which alone touches the tracker). `GameRecord` turns it into the game's moves with their numbers and marks, into a PGN (with the position it started from when that is not the first one, and the result when the game is over), and into each side's accuracy: Lichess's accuracy of each graded move, averaged plainly over the moves that were graded. Where the tracker jumped, to a position no move explains, the record starts again from there.
+- **Over, or dead.** Checkmate and stalemate are said so on the card without asking the engine, and so is a position from which no line of play can give mate (kings alone, a king with one knight or one bishop, two bishops on squares of one colour): a draw by insufficient material. The FEN the app gives has the game's move number when the game was followed from its start.
 
 Each update carries the id of its request, so results of an old position never land on a new one. Further updates for the same position reach the windows at most every 450 ms, about twice a second.
 
@@ -135,7 +141,10 @@ Each update carries the id of its request, so results of an old position never l
 
 - If the engine dies (a crash, killed by Android, a broken pipe), it is restarted, its options are sent again and the current analysis resumes. A position that crashes it twice is skipped.
 - If it says nothing for six seconds after being asked to analyse, or ends an analysis without a single line, what it printed is logged and it is restarted with safer settings: as configured, then restarted, then with one thread, then also without the smothered-mate prover. The card says which.
-- An engine line that contains something that is not a move is refused; the lines stop there.
+- If its last search has not ended three seconds after `stop`, it is restarted the same way: what it still prints would otherwise be read as lines of the new position.
+- If it searches but never prints a line, the card says so; there is nothing to wait for.
+- An engine line that contains something that is not a move is refused; the lines stop there. A line of the engine may still hold a move no piece can make (an engine that lost its way): such a move changes nothing it should not, and nothing breaks on it.
+- Unless `Hash` is set by hand, the engine is given memory by the phone's: 64 MB, 128 MB from 3 GB, 256 MB from 6 GB.
 
 ## Drawing
 
@@ -159,4 +168,4 @@ Which way of running the models is fastest differs per phone. At the overlay's f
 | The engine's reader thread | Receives the engine's output |
 | `first-lines` | Releases held first lines and expired arrow changes |
 
-Every handler on the worker is guarded: an error becomes a message on the card and a line in the debug log, not a crash.
+Every handler on the worker is guarded: an error becomes a message on the card and a line in the debug log, not a crash. What was drawn on the board stays as it was; the card says what went wrong.

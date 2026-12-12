@@ -52,7 +52,9 @@ Under the buttons are an evaluation bar and one row per engine line: its colour 
 | Board misread | The board could not be read as a position a game can reach; read again. |
 | Board gone; looking for it | The board left the screen, or could not be read three times in a row. The game is kept and the analysis resumes when the board is back. |
 | Engine silent; restarting it | The engine said nothing for six seconds. It is restarted, each time with safer settings. |
+| The engine searches but gives no lines; please send Copy debug log | The engine is busy but prints no line to show. Nothing more will come of this search. |
 | The engine crashed twice on this position; skipped | The position is not analysed again in this session. |
+| Draw: insufficient material | Neither side has enough left to give mate (the kings alone, a king with one knight or one bishop). The engine is not asked. |
 
 In auto mode, a misread changes nothing: the last analysis stays and the board is read again after 0.5 s, then 1, 2, 4 and 8 s.
 
@@ -80,7 +82,7 @@ The board in the position card is drawn with the arrow settings, with a sample p
 
 - The best move is one bold blue arrow; the next best lines get thinner arrows in their own colours. Knight moves bend like an L, so they cross no other piece.
 - The best line's following moves are slim arrows in the colour of the side that plays them, numbered per side in a disc on their destination square: White's first, second and third moves in light discs, Black's in dark ones.
-- The move just played is graded in the opposite corner of its destination square: best when it was the engine's first line, good when it gave away less than 5 points of win chance, an inaccuracy under 10, a mistake under 15, a blunder beyond.
+- The move just played is graded in the opposite corner of its destination square: best when it was the engine's first line; good when it gave away less than 10 points of win chance; an inaccuracy from 10, a mistake from 20, a blunder from 30 (Lichess's thresholds). A move that was the only legal one is not graded.
 
 ## Engines
 
@@ -89,13 +91,22 @@ The board in the position card is drawn with the arrow settings, with a sample p
 - **Engine apps.** Apps that offer engines to chess GUIs over the Open Exchange protocol, as DroidFish uses, are found by themselves.
 - **Options.** The sliders button opens every UCI option the engine declares, grouped into Strength, Smotherfish, Performance and Other. `UCI_LimitStrength` with `UCI_Elo`, and Smotherfish's `Analysis Elo` and `Smother*` options, are among them. The options are kept per engine.
 
-An engine that supports `MultiPV` is asked for as many lines as the *Lines* setting; otherwise it gives one.
+An engine that supports `MultiPV` is asked for as many lines as the *Lines* setting; otherwise it gives one. Unless you set `Hash` yourself, the engine is given memory by what the phone has: 64 MB, 128 MB from 3 GB, 256 MB from 6 GB.
 
 ## Positions
 
 - A long press on the floating card copies the position's FEN.
 - The app's position card shows the last position the overlay saw (it stays after the overlay stops): who is to move, the move's number, the evaluation and the depth, the engine's line with the game's move numbers, and the FEN. **Copy FEN** and **Copy line** copy them; **Analyse online** opens the position in lichess's analysis; **Keep** adds it to the kept positions.
 - A kept position can be copied, analysed online or removed. **Share all** shares the kept positions as text; **Clear** removes them all. At most 100 are kept.
+
+### The game as followed
+
+Under the position is the game the overlay followed, move by move, with the engine's mark behind each move the engine found wanting: ?! inaccuracy, ? mistake, ?? blunder (a good move has no mark, as on Lichess). Where it says *Accuracy*, that is Lichess's accuracy of the moves that were graded, for each side, and how many they were. In a fast game many moves change before the engine has looked long enough to grade them, so the numbers rest on few moves: read the count.
+
+- **Copy game (PGN)** copies the game as a PGN, with the engine's marks (as Lichess writes them: `$6` inaccuracy, `$2` mistake, `$4` blunder). A game not followed from its first move carries the position it starts from, so every program that reads a PGN shows it from there.
+- **Share game** hands that PGN to another app.
+
+The record is the part of the line in which every move was seen: after a jump to a position no move explains, it starts again from there.
 
 ## Tools
 
@@ -119,7 +130,7 @@ Screen captures are processed on the device and are not uploaded. One capture is
 
 Recognition reads the pieces, not the move history.
 
-- In a game the overlay follows move by move, castling rights, the en passant square and the halfmove clock follow the moves: a king or rook that has moved cannot castle any more, and after a pawn's double step the engine is told where a capture en passant could land.
+- In a game the overlay follows move by move, castling rights, the en passant square and the halfmove clock follow the moves: a king or rook that has moved cannot castle any more, and after a pawn's double step the engine is told where a capture en passant could land. The FEN has the game's move number when the game was followed from its start.
 - For a position the overlay jumps to (the move list, a game joined late), castling is taken to be possible while king and rook stand on their squares, and whether a pawn has just advanced two squares is unknown.
 - Without auto mode, the side to move is the side at the bottom unless a king is in check. The **Side** control overrides it.
 - A step back in the move list, or an undo, takes the position as the game had it, as far back as the game was followed.

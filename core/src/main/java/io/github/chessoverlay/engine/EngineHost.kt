@@ -112,7 +112,12 @@ class EngineHost(
             return
         }
         val e = ensureEngine() ?: return
-        e.stop()
+        if (!e.stop()) {
+            // The last search did not end when it was told to. What it still prints would arrive as lines of the new position.
+            DebugLog.w(TAG, "${e.name} did not end its last search (dead=${e.dead})")
+            if (!e.dead) silent(r, e, "did not end its last search when asked")
+            return
+        }
         current = r
         val ok = e.go(r.fen, r.multipv, r.movetimeMs) { lines, finished ->
             if (lines.isNotEmpty() && firstLinesPending) {
@@ -121,6 +126,8 @@ class EngineHost(
                     "${System.currentTimeMillis() - startedAt} ms after the start (depth ${lines[0].depth})")
             }
             if (finished && lines.isEmpty()) submit { endedWithoutLines(r, e) }
+            // A search limited in time is over by itself: from here the engine is idle, and its going away is not this position's doing.
+            if (finished && r.movetimeMs > 0) submit { if (current === r) current = null }
             if (r.id == ids.get()) onUpdate(AnalysisUpdate(r.id, r.fen, lines, finished))
         }
         if (!ok) {
@@ -139,7 +146,9 @@ class EngineHost(
         if (closed || current !== r || engine !== e || e.dead || e.bestMoveLine != null) return
         if (e.pvSinceGo > 0) return
         if (e.searchOutputSinceGo > 0) {
+            // Nothing will come of this search, so the overlay must not keep saying that it waits for it.
             DebugLog.w(TAG, "${e.name} searches but gives no lines after ${silentMs} ms; since go: ${e.sinceGoText()}")
+            onStatus("The engine searches but gives no lines; please send Copy debug log")
             return
         }
         silent(r, e, "no search output ${silentMs} ms after go")

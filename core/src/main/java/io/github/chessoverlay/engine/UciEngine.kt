@@ -64,7 +64,7 @@ class UciEngine(
             .redirectErrorStream(true)
             .start()
         process = p
-        writer = OutputStreamWriter(p.outputStream)
+        writer = OutputStreamWriter(p.outputStream, Charsets.UTF_8)
         uciOk = CountDownLatch(1)
         Thread({ readLoop(p) }, "uci-reader").apply { isDaemon = true }.start()
         send("uci")
@@ -166,9 +166,21 @@ class UciEngine(
         kill()
     }
 
+    /**
+     * End the engine. It is asked to go first (the polite request, which a
+     * search ends on); one that has not gone two seconds later is made to,
+     * for it would otherwise go on searching for good, on the phone's
+     * battery.
+     */
     fun kill() {
-        process?.destroy()
         dead = true
+        val p = process ?: return
+        p.destroy()
+        try {
+            if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroyForcibly()
+        } catch (_: InterruptedException) {
+            p.destroyForcibly()
+        }
     }
 
     /** The engine's last output lines (for crash reports). */
@@ -219,7 +231,7 @@ class UciEngine(
     }
 
     private fun readLoop(p: Process) {
-        val r = BufferedReader(InputStreamReader(p.inputStream))
+        val r = BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8))
         while (true) {
             val line = try { r.readLine() } catch (_: Exception) { null } ?: break
             if (!line.startsWith("info ") || line.startsWith("info string")) {

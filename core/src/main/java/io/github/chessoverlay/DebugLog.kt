@@ -17,6 +17,8 @@ import java.util.Locale
 object DebugLog {
     private const val MAX_LINES = 600
     private const val MAX_FILE = 512 * 1024L
+    /** After this many more lines, the file's size is looked at again. */
+    private const val CHECK_EVERY = 256
     private val lines = ArrayDeque<String>()
     private var file: File? = null
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
@@ -24,16 +26,13 @@ object DebugLog {
     private var last: String? = null
     private var repeats = 0
 
-    /** Log to `dir/debug.log` too (call once, e.g. with filesDir). */
+    /** Log to `dir/debug.log` too (called with filesDir by each part of the app; another directory than before is followed). */
     @Synchronized
     fun init(dir: File) {
-        if (file != null) return
-        val f = File(dir, "debug.log")
-        if (f.length() > MAX_FILE) {
-            File(dir, "debug.log.1").delete()
-            f.renameTo(File(dir, "debug.log.1"))
-        }
+        if (file?.parentFile == dir) return
         file = File(dir, "debug.log")
+        rotateIfFull()
+        written = 0
     }
 
     fun i(tag: String, msg: String) = add("I", tag, msg)
@@ -55,11 +54,27 @@ object DebugLog {
         last = key
     }
 
+    /** Lines written since the file was last looked at: it is looked at every so often, not with every line. */
+    private var written = 0
+
     private fun write(line: String) {
         lines.addLast(line)
         while (lines.size > MAX_LINES) lines.removeFirst()
         try {
             file?.appendText(line + "\n")
+            if (++written >= CHECK_EVERY) rotateIfFull()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** A file past its size becomes the previous one; a session that goes on for hours keeps a log that can still be copied. */
+    private fun rotateIfFull() {
+        val f = file ?: return
+        written = 0
+        if (f.length() <= MAX_FILE) return
+        try {
+            File(f.parentFile, "debug.log.1").delete()
+            if (!f.renameTo(File(f.parentFile, "debug.log.1"))) f.delete()
         } catch (_: Exception) {
         }
     }

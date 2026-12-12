@@ -14,7 +14,7 @@ data class UciOption(
 
         /** Parse an "option ..." line; null if it is not one. */
         fun parse(line: String): UciOption? {
-            val t = line.trim().split(Regex("\\s+"))
+            val t = line.trim().split(WHITESPACE)
             if (t.isEmpty() || t[0] != "option") return null
             // Values (names, defaults, combo entries) may contain spaces: a
             // value runs until the next keyword.
@@ -30,8 +30,13 @@ data class UciOption(
             }
             for (tok in t.drop(1)) {
                 // An option name may contain spaces and keyword-like words;
-                // per the UCI spec only "type" ends it.
-                val isKeyword = if (key == "name") tok == "type" else tok in KEYWORDS
+                // per the UCI spec only "type" ends it. A string's default
+                // runs to the end of the line: it may contain any word.
+                val isKeyword = when {
+                    key == "name" -> tok == "type"
+                    key == "default" && fields["type"] == "string" -> false
+                    else -> tok in KEYWORDS
+                }
                 if (isKeyword) {
                     flush(); key = tok
                 } else {
@@ -45,6 +50,8 @@ data class UciOption(
             val def = fields["default"].let { if (it == "<empty>") "" else it ?: "" }
             return UciOption(name, type, def, fields["min"]?.toIntOrNull(), fields["max"]?.toIntOrNull(), vars)
         }
+
+        private val WHITESPACE = Regex("\\s+")
     }
 }
 
@@ -79,10 +86,10 @@ data class PvLine(
     }
 
     companion object {
-        /** Parse an "info" line carrying a pv; null otherwise (or for bound-only scores). */
+        /** Parse an "info" line carrying a pv; null otherwise (for bound-only scores, and for "info string": a message may hold any word). */
         fun parse(line: String): PvLine? {
-            if (!line.startsWith("info ") || !line.contains(" pv ")) return null
-            val t = line.trim().split(Regex("\\s+"))
+            if (!line.startsWith("info ") || line.startsWith("info string") || !line.contains(" pv ")) return null
+            val t = line.trim().split(WHITESPACE)
             var depth = 0; var multipv = 1; var cp: Int? = null; var mate: Int? = null
             var nodes = 0L; var bound = false; var wdl: Triple<Int, Int, Int>? = null
             var i = 1
@@ -114,6 +121,8 @@ data class PvLine(
             if (bound || pv.isEmpty() || (cp == null && mate == null)) return null
             return PvLine(multipv, depth, cp, mate, pv, nodes, wdl)
         }
+
+        private val WHITESPACE = Regex("\\s+")
     }
 }
 
@@ -138,8 +147,13 @@ class PvCollector(private val expected: Int) {
         return out
     }
 
-    /** The search ended: the last whole set (or the partial one, if none was whole). */
-    fun finish(): List<PvLine> = if (complete.isNotEmpty()) complete else pending.values.toList()
+    /** The search ended: the last iteration's lines. One that has as many ranks as the set before it is all this iteration gives
+     *  (fewer legal moves than lines asked, a depth that is capped), so it is the answer; one stopped after some of its ranks
+     *  is not whole, and then the last whole set is. Empty before any line. */
+    fun finish(): List<PvLine> {
+        val last = pending.values.toList()
+        return if (last.isNotEmpty() && last.size >= complete.size) last else complete
+    }
 
     /**
      * No more lines came for a while: the set so far is the whole iteration.

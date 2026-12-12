@@ -60,15 +60,17 @@ Using engine assistance in a live game against another person is cheating. It br
 ### Analysis and display
 
 - **Engines.** Smotherfish (Stockfish-based) is built in. Any arm64 UCI engine binary can be added (Stockfish, Komodo, lc0 with a Maia network as its `WeightsFile`, ...), and engine apps that offer engines to chess GUIs (the Open Exchange protocol DroidFish uses) are found automatically. Every UCI option the engine declares can be edited.
-- **On the board, only arrows.** The best move is one bold blue arrow, the next best lines thinner ones in their own colours, and the best line's next moves slim arrows numbered per side in a disc on their destination square. The move just played is graded in the opposite corner: best, good, inaccuracy, mistake or blunder, by the win chance it gave away (lichess's thresholds).
+- **On the board, only arrows.** The best move is one bold blue arrow, the next best lines thinner ones in their own colours, and the best line's next moves slim arrows numbered per side in a disc on their destination square. The move just played is graded in the opposite corner: best, good, inaccuracy, mistake or blunder, by the win chance it gave away (lichess's thresholds: 10, 20, 30 points). A move that was the only legal one is not graded.
 - **Floating card.** The buttons, the evaluation from White's point of view with an evaluation bar, the depth, the move number and repetitions, and one row per engine line in short algebraic notation, with a colour chip that matches its arrow.
 - **Steady display.** Lines are shown as whole iterations, never mixed depths. A change of the arrows is shown once two iterations in a row agree on it, or after 700 ms. After a move the engine expected, what it had looked at next is shown at once, dimmed, until the new lines arrive. While a move is read, the drawing is held back rather than blanked and restored. Results of an old position never land on a new one.
 
 ### Positions and diagnostics
 
 - A long press on the card copies the position's FEN. The app's position card shows the last position with the engine's line; positions can be kept and shared as text, or opened in lichess's analysis.
-- The engine runs under a supervisor that restarts it after a crash and steps down its settings if it falls silent.
+- **The game as a record.** The app lists the game the overlay followed, move by move, with the engine's mark behind each inaccuracy, mistake and blunder, and each side's accuracy over the moves that were graded (Lichess's formula). **Copy game (PGN)** gives it as a PGN with those marks, to keep or to share; a game not followed from its first move carries the position it starts from.
+- The engine runs under a supervisor that restarts it after a crash, steps down its settings if it falls silent, and replaces it when it will not end a search.
 - Every read and every engine event is written to a debug log with its timing. The app's tools test the engine, measure recognition, copy the log and share the screen of the last misread.
+- **The rules are checked, not assumed.** The move generator is held to published node counts, to its own earlier form, and to python-chess on 12,000 positions (FEN, legal moves, notation, outcome) in every CI run.
 
 ## Getting started
 
@@ -110,7 +112,7 @@ The app has one screen in four parts; what everything does is also in the Help d
 | The app: status, start button, engine and the last position | The overlay: a mate in two |
 
 - **Status and start.** The chips for what the overlay needs, the start button, and the engine with buttons to change it, open its options and add one. The line under the app's name says whether the overlay is running and how the models are read on this phone.
-- **Position.** The last position the overlay saw, with the engine's arrows, who is to move, the evaluation, the depth and the line. **Copy FEN**, **Copy line**, **Analyse online** (lichess.org's analysis) and **Keep**; the kept positions are listed below, to share as text or remove. At most 100 positions are kept.
+- **Position.** The last position the overlay saw, with the engine's arrows, who is to move, the evaluation, the depth and the line. **Copy FEN**, **Copy line**, **Analyse online** (lichess.org's analysis) and **Keep**; the kept positions are listed below, to share as text or remove. At most 100 positions are kept. Under the position's buttons is the game as the overlay followed it, move by move with the engine's marks and each side's accuracy, with **Copy game (PGN)** and **Share game**.
 - **Settings** and **Tools**: below.
 
 ### The floating card
@@ -205,10 +207,11 @@ The code is split in two modules: `core` (plain Kotlin: chess rules, UCI, engine
 
 ```
 core/    Plain Kotlin, no Android: chess rules, UCI parsing, engine supervision,
-         game tracking, board reading, the overlay's layout as plain shapes
+         game tracking and its record, board reading, the overlay's layout as plain shapes
 app/     The Android app: screen capture, the recognizer, views, settings, engines
 tools/   bench/gen.py (benchmark boards)     compile.py (compile without the Android SDK)
          icon.py (the app icon)              quantize_models.py (int8 board model)
+         rules/reference.py (the rules against python-chess)
 docs/    The documentation and its images
 .github/workflows/build.yml    Build, tests, benchmark, APK
 ```
@@ -227,12 +230,12 @@ The APK is written to `app/build/outputs/apk/release/app-release.apk`. Such a bu
 
 | Command | Runs | Needs |
 |---|---|---|
-| `./gradlew :core:test` | `core`'s tests on the JVM | Nothing; with `ENGINE_BIN=/path/to/engine` also the engine code against a real engine |
+| `./gradlew :core:test` | `core`'s tests on the JVM | Nothing; with `ENGINE_BIN=/path/to/engine` also the engine code against a real engine; with `RULES_REFERENCE=/path/to/file` also the rules against python-chess |
 | `./gradlew testDebugUnitTest` | The app's tests on the JVM | `MODELS=/folder/with/the/onnx/models` for the recognizer; `QMODELS` and `BENCH` for the rest |
 | `./gradlew connectedDebugAndroidTest` | The app's tests on a device or emulator | A device; `-PextraAbi=x86_64` for an x86_64 emulator |
-| `python3 tools/compile.py --run` | Compiles everything and runs `core`'s tests where the Android SDK cannot run | JDK 17 or later only |
+| `python3 tools/compile.py --run` | Compiles everything and runs `core`'s tests and the app's that need no models, where the Android SDK cannot run | JDK 17 or later only |
 
-CI runs the Gradle tasks on every change, plus the benchmark and the engine on real arm64 hardware. Details, the list of artifacts, the benchmark and how another engine is bundled: [docs/development.md](docs/development.md).
+CI runs the Gradle tasks on every change, plus the benchmark, the rules against python-chess, and the engine on real arm64 hardware. Details, the list of artifacts, the benchmark and how another engine is bundled: [docs/development.md](docs/development.md).
 
 ## Documentation
 
@@ -249,6 +252,7 @@ CI runs the Gradle tasks on every change, plus the benchmark and the engine on r
 - **Not on Google Play.** The app targets API 28 on purpose: from API 29 on, Android does not let an app execute files it wrote itself, which loading your own engines depends on (DroidFish does the same). It can be sideloaded only.
 - **The locator is the weak link of recognition.** On 2 of the 200 benchmark boards it returns a tilted box for a board that stands square, and nothing corrects that. On 1 board, a position of only kings and pawns turned for Black, the model's orientation is wrong even with exact corners.
 - **Not tested on phones in CI.** CI runs the app on an x86_64 emulator (Android 14) and the engine on arm64 hardware. How fast a phone reads, and whether the shorter delays of a fast game suit every chess site's animations, can only be seen on the device.
+- **In a fast game, few moves are graded.** A move is graded once the engine has looked ten plies deep into the position after it; in bullet the next move is usually on the screen before that. The accuracy the app shows is taken over the moves that were graded, and the app says how many they were.
 - **The benchmark's phone screens are simplified.** They show a board with bars above and below it, not the full layout of a chess app.
 
 ## Contributing

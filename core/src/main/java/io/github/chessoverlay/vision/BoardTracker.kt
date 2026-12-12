@@ -1,6 +1,8 @@
 package io.github.chessoverlay.vision
 
 import io.github.chessoverlay.chess.Board
+import io.github.chessoverlay.chess.GameRecord
+import io.github.chessoverlay.overlay.Grade
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -52,12 +54,20 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
     var lastMove: String? = null
         private set
 
-    /** A position the game went through, as it was taken then. */
+    /**
+     * A position the game went through, as it was taken then: the move that
+     * led to it (sites highlight its squares); the move or two played from
+     * the position before it in the line (none where the tracker jumped),
+     * with the engine's grade of each when it gave one.
+     */
     private class Seen(val board: Board, val placement: String, val whiteToMove: Boolean, val lastMove: String?,
-                       val sideKnown: Boolean, val ply: Int?)
+                       val sideKnown: Boolean, val ply: Int?, val played: List<String>, val grades: ArrayList<Grade?>)
 
     /** The positions of the line followed so far, before the current one, oldest first. */
     private val history = ArrayList<Seen>()
+    /** The move or two played from the last of them to the current position (none where the tracker jumped), and their grades. */
+    private var link: List<String> = emptyList()
+    private val linkGrades = ArrayList<Grade?>()
     /** Whether [whiteToMove] is known (a move showed it, the user set it, a check forced it), not guessed from the picture. */
     private var sideKnown = false
 
@@ -120,7 +130,7 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
     fun reset(keepGame: Boolean = false) {
         corners = null; xs = null; ys = null; ref = null; pendingFast = null
         if (!keepGame) {
-            board = null; lastMove = null
+            board = null; lastMove = null; setLink(emptyList())
             history.clear(); sideKnown = false; ply = null; repetitions = 1
             moveTimes.clear()
         }
@@ -128,7 +138,8 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
 
     // ---- moves seen at once -------------------------------------------------
 
-    private class Fast(val prev: Board, val prevWhite: Boolean, val prevLast: String?)
+    private class Fast(val prev: Board, val prevWhite: Boolean, val prevLast: String?,
+                       val prevLink: List<String>, val prevGrades: List<Grade?>)
     private var pendingFast: Fast? = null
 
     /**
@@ -215,12 +226,13 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
     fun applyFast(moves: List<String>): Result.Position {
         val prev = board ?: throw IllegalStateException("no game")
         val prevWhite = whiteToMove
-        pendingFast = Fast(prev, prevWhite, lastMove)
+        pendingFast = Fast(prev, prevWhite, lastMove, link, linkGrades.toList())
         val b = prev.copy()
         for (m in moves) b.play(m)
         board = b
         whiteToMove = if (moves.size == 2) prevWhite else !prevWhite
         lastMove = moves.last()
+        setLink(moves)
         return Result.Position(b, whiteToMove, moves.singleOrNull(), prev, prevWhite)
     }
 
@@ -229,6 +241,63 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
         val f = pendingFast ?: return
         pendingFast = null
         board = f.prev; whiteToMove = f.prevWhite; lastMove = f.prevLast
+        link = f.prevLink
+        linkGrades.clear(); linkGrades.addAll(f.prevGrades)
+    }
+
+    /** The moves from the last position kept to the current one, with no grade yet for any of them. */
+    private fun setLink(moves: List<String>) {
+        link = moves
+        linkGrades.clear()
+        repeat(moves.size) { linkGrades.add(null) }
+    }
+
+    /**
+     * The engine's grade of `move`, which led to the current position, or
+     * did so when the game was read again in between (the grade comes when
+     * the new position has been searched a while). A move known only as one
+     * of two is not graded, so it takes none.
+     */
+    fun grade(move: String, grade: Grade) {
+        if (link.size == 1 && link[0] == move) {
+            linkGrades[0] = grade
+            return
+        }
+        // One move late: the move led to the last position kept, and has no grade yet.
+        val last = history.lastOrNull() ?: return
+        if (last.played.size == 1 && last.played[0] == move && last.grades[0] == null) last.grades[0] = grade
+    }
+
+    /**
+     * The game as followed so far, or null before a board was read. It is
+     * the part of the line in which each position came from the one before
+     * by known moves: all of it from where the last jump was. Built from
+     * what the tracker keeps; the game goes on meanwhile without changing
+     * what was given out.
+     */
+    fun record(): GameRecord? {
+        val now = board ?: return null
+        // The positions in order, each with the move or two that led from the one before it.
+        class Step(val board: Board, val whiteToMove: Boolean, val ply: Int?, val moves: List<String>, val grades: List<Grade?>)
+        val steps = ArrayList<Step>(history.size + 2)
+        for ((i, s) in history.withIndex()) {
+            steps += Step(s.board, s.whiteToMove, s.ply, if (i == 0) emptyList() else s.played, if (i == 0) emptyList() else s.grades)
+        }
+        // Where nothing is kept yet (the first board read) and a move was seen at once, the record starts from that board,
+        // the one the reading keeps when it comes.
+        if (history.isEmpty()) pendingFast?.let { steps += Step(it.prev, it.prevWhite, ply, emptyList(), emptyList()) }
+        steps += Step(now, whiteToMove, ply, link, linkGrades)
+        var first = 0
+        for (i in 1 until steps.size) if (steps[i].moves.isEmpty()) first = i
+        val start = steps[first]
+        val moves = ArrayList<GameRecord.Move>()
+        for (i in first until steps.size - 1) {
+            val from = steps[i].board
+            val to = steps[i + 1]
+            for ((j, m) in to.moves.withIndex()) moves += GameRecord.Move(m, from.moveText(m), to.grades[j])
+        }
+        val end = steps.last()
+        return GameRecord(start.board, start.whiteToMove, start.ply?.let { it / 2 + 1 }, moves, end.board.outcome(end.whiteToMove))
     }
 
     /** The board's bounding box on screen (x0, y0, x1, y1), or null. */
@@ -378,14 +447,23 @@ class BoardTracker(private val clock: () -> Long = System::currentTimeMillis) {
             repetitions = 1 + history.count { it.board.samePosition(b, white) }
         } else {
             if (seen != null) {
-                history.subList(at, history.size).clear()   // the line goes on from here
+                // The line goes on from here. The position gone back to leaves the list with the rest, as the current one
+                // reached by the moves that once led to it.
+                history.subList(at, history.size).clear()
                 moveTimes.clear()   // the times of a line that is not played now say nothing
+                link = seen.played
+                linkGrades.clear(); linkGrades.addAll(seen.grades)
             } else if (b.placement() == START && playedMoves == null) {
                 history.clear()   // another game, or the game seen from its start
                 moveTimes.clear()
-            } else if (prev != null) {
-                history.add(Seen(prev, prev.placement(), prevWhite, lastMove, oldKnown, oldPly))
-                while (history.size > MAX_HISTORY) history.removeAt(0)
+                setLink(emptyList())
+            } else {
+                if (prev != null) {
+                    // What the game keeps of the position before: how it was reached, with the grades of the moves that led to it.
+                    history.add(Seen(prev, prev.placement(), prevWhite, lastMove, oldKnown, oldPly, link, ArrayList(linkGrades)))
+                    while (history.size > MAX_HISTORY) history.removeAt(0)
+                }
+                setLink(playedMoves ?: emptyList())   // the move or two that led from it to this position (none known: a jump)
             }
             when {
                 seen != null -> { ply = seen.ply; sideKnown = known || seen.sideKnown }

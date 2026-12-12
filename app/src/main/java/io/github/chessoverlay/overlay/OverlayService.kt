@@ -2,6 +2,7 @@ package io.github.chessoverlay.overlay
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.app.Notification
@@ -134,7 +135,7 @@ class OverlayService : Service() {
             showViews()
             running = true
             work.post { guarded("setup") { setUp() } }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {   // a library that is not there for this phone fails with an Error, not an Exception
             DebugLog.e(TAG, "could not start the overlay", e)
             stopSelf()
         }
@@ -166,10 +167,18 @@ class OverlayService : Service() {
             // it (and hide the lines each time): it is shown again only after two seconds.
             val message = "Error ($what): ${e.message}"
             val now = SystemClock.uptimeMillis()
-            if (message != lastError || now - lastErrorAt > 2000) postState(OverlayState(status = message))
+            if (message != lastError || now - lastErrorAt > 2000) {
+                // What is on the board (the last analysis) stays: the card is told, nothing more.
+                postState(analyst?.state()?.copy(status = message) ?: OverlayState(status = message))
+            }
             lastError = message
             lastErrorAt = now
         }
+    }
+
+    /** The memory this phone has, for what the engine is given. */
+    private val memoryInfo: ActivityManager.MemoryInfo by lazy {
+        ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
     }
 
     private fun startForegroundNotification() {
@@ -219,14 +228,21 @@ class OverlayService : Service() {
         if (info == null) { postState(OverlayState(status = "No engine installed")); return }
         // Until the analyst exists (the engine may be started to measure recognition first), the engine's news is not for anyone.
         var ready: Analyst? = null
-        val host = EngineHost(info.file, reg.workDir, prefs.engineOptions(info.id),
+        val options = prefs.engineOptions(info.id).let { saved ->
+            if (saved.keys.any { it.equals("Hash", true) }) saved
+            else saved + ("Hash" to EngineRegistry.hashMb(memoryInfo.totalMem).toString())
+        }
+        val host = EngineHost(info.file, reg.workDir, options,
             onUpdate = { u -> ready?.onEngine(u) },
             onStatus = { s -> ready?.status(s) })
         engine = host
         val rec = Recognizer(models.board, models.locator, howToRead(models, host))
         recognizer = rec
         if (rec.mode != RecognizerMode.DEFAULT) prefs.recognizerInUse = rec.mode.toString()
-        val a = Analyst(rec, host) { st -> postState(st) }.apply {
+        // What the engine's thread finds of a move is handed to the worker thread through the analyst's queue, guarded like
+        // every other task of that thread; the app's position card reads what the overlay has once the game's record has it.
+        val onWorker: (() -> Unit) -> Unit = { task -> work.post { guarded("game") { task(); lastPosition = analyst?.position() } } }
+        val a = Analyst(rec, host, onWorker = onWorker, onState = { st -> postState(st) }).apply {
             lines = prefs.lines
             thinkMs = prefs.thinkMs.toLong()
             minConfidence = prefs.minConfidence

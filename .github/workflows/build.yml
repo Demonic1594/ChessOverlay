@@ -2,11 +2,12 @@
 # hand; the jobs:
 # - apk: Smotherfish for arm64 (Android NDK) bundled as libsmotherfish.so,
 #   the recognition models, the unit tests (the recognizer against
-#   chessimg2pos's recorded Python output), then app-release.apk as an
-#   artifact. For pushes to main and runs by hand it is signed with the
-#   project key (secrets ANDROID_KEYSTORE_*), so that a newer build installs
-#   over an older one; a pull request's APK with the debug key of the build
-#   machine, a new one each run (docs/development.md, Signing in CI);
+#   chessimg2pos's recorded Python output; the rules of play against
+#   python-chess), then app-release.apk as an artifact. For pushes to main
+#   and runs by hand it is signed with the project key (secrets
+#   ANDROID_KEYSTORE_*), so that a newer build installs over an older one; a
+#   pull request's APK with the debug key of the build machine, a new one
+#   each run (docs/development.md, Signing in CI);
 # - engine-arm64: the engine from that APK on real arm64 hardware, run by the
 #   app's own engine code;
 # - device: the app on an x86_64 emulator, with an x86_64 Smotherfish.
@@ -82,10 +83,15 @@ jobs:
           /tmp/bench/bin/pip install --quiet "chess==1.11.2"
           /tmp/bench/bin/python tools/bench/gen.py "$GITHUB_WORKSPACE/build/bench" --boards 200
 
+      # What python-chess makes of the positions of games it played: the
+      # rules (core's Board) are held against it (RulesCrossCheckTest).
+      - name: Rules reference
+        run: /tmp/bench/bin/python tools/rules/reference.py "$GITHUB_WORKSPACE/build/rules-reference.txt"
+
       - name: Unit tests
         run: |
           MODELS="$GITHUB_WORKSPACE/models" QMODELS="$GITHUB_WORKSPACE/app/src/main/assets/models" BENCH="$GITHUB_WORKSPACE/build/bench" \
-            ./gradlew --no-daemon :core:test testDebugUnitTest
+            RULES_REFERENCE="$GITHUB_WORKSPACE/build/rules-reference.txt" ./gradlew --no-daemon :core:test testDebugUnitTest
 
       # The engine comes after the tests: a change in the Kotlin shows in the
        # tests a few minutes sooner, and they do not need it.

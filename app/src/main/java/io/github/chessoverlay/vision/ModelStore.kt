@@ -2,8 +2,10 @@ package io.github.chessoverlay.vision
 
 import android.content.Context
 import java.io.File
+import java.io.FilterInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 /**
@@ -49,10 +51,15 @@ class ModelStore(private val ctx: Context) {
         check(tmp.renameTo(bundled)) { "could not move the models into place" }
     }
 
-    /** Download and unpack; progress(bytesDone, bytesTotal or -1). Blocking. */
+    /**
+     * Download and unpack; progress(bytesDone, bytesTotal or -1). Blocking.
+     * The whole file is read first and checked against [ZIP_SHA256] before
+     * any of it is unpacked: it is what the recognition runs from.
+     */
     fun download(progress: (Long, Long) -> Unit) {
         val tmp = File(root, "download.tmp").apply { deleteRecursively(); mkdirs() }
         try {
+            val zip = File(tmp, "models.zip")
             val conn = (URL(URL_ZIP).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 20_000
@@ -62,25 +69,30 @@ class ModelStore(private val ctx: Context) {
             check(conn.responseCode == 200) { "download failed: HTTP ${conn.responseCode}" }
             val total = conn.contentLengthLong
             var done = 0L
-            val counting = object : java.io.FilterInputStream(conn.inputStream) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val counting = object : FilterInputStream(conn.inputStream) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
                     val n = super.read(b, off, len)
-                    if (n > 0) { done += n; progress(done, total) }
+                    if (n > 0) { done += n; digest.update(b, off, n); progress(done, total) }
                     return n
                 }
             }
-            ZipInputStream(counting.buffered()).use { zip ->
+            zip.outputStream().use { out -> counting.copyTo(out, 1 shl 16) }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            check(hash == ZIP_SHA256) { "what was downloaded is not the chessimg2pos v2 models (SHA-256 $hash)" }
+            ZipInputStream(zip.inputStream().buffered()).use { source ->
                 while (true) {
-                    val e = zip.nextEntry ?: break
+                    val e = source.nextEntry ?: break
                     val name = File(e.name).name
                     if (!e.isDirectory && name.endsWith(".onnx")) {
-                        File(tmp, name).outputStream().use { zip.copyTo(it) }
+                        File(tmp, name).outputStream().use { source.copyTo(it) }
                     }
                 }
             }
             check(File(tmp, "board.onnx").length() > 0 && File(tmp, "locator.onnx").length() > 0) {
                 "board.onnx / locator.onnx not found in the download"
             }
+            zip.delete()
             downloaded.deleteRecursively()
             check(tmp.renameTo(downloaded)) { "could not move the models into place" }
         } finally {
@@ -91,5 +103,7 @@ class ModelStore(private val ctx: Context) {
     companion object {
         const val VERSION = "0.2.0"
         const val URL_ZIP = "https://github.com/mdicio/chessimg2pos/releases/download/v$VERSION/chessimg2pos-v2-onnx.zip"
+        /** The SHA-256 of that zip, as the release lists it (and as a download of it hashes): 169,475,272 bytes. */
+        const val ZIP_SHA256 = "920df90f3192cdcb8cd2e167ae1c54124d8cf54263ddf4b894b43534420fdb05"
     }
 }

@@ -21,8 +21,8 @@ android {
         // Open Exchange engine apps) depends on that, as in DroidFish.
         // Such an app can be sideloaded but not published on Google Play.
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         // Phones are arm64; emulator tests in CI add x86_64 (-PextraAbi=x86_64).
         ndk {
             abiFilters += listOf("arm64-v8a")

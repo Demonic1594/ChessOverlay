@@ -38,17 +38,74 @@ class Img(val w: Int, val h: Int, val px: IntArray = IntArray(w * h)) {
         return out
     }
 
-    /** Pillow-compatible BILINEAR resize. */
+    /** Pillow-compatible BILINEAR resize: a horizontal pass, then a vertical one, as Pillow's, each leaving an 8-bit image. */
     fun resize(nw: Int, nh: Int): Img {
         var img = this
         if (nw != w) img = img.resampleH(nw)
-        if (nh != h) img = img.transpose().resampleH(nh).transpose()
+        if (nh != h) img = img.resampleV(h, nh)
         return img
     }
 
-    private fun transpose(): Img {
-        val out = Img(h, w)
-        for (y in 0 until h) for (x in 0 until w) out.px[x * h + y] = px[y * w + x]
+    /**
+     * What [padSquare] of the longer side, resized to `size` x `size`,
+     * gives: the image at the top-left of a black square (the input the
+     * locator was taught on, a whole screen with it). The square is not
+     * made: on a phone's screen that is a 23 MB picture that is mostly
+     * black. The pixels are the same, to the last bit, as that of
+     * `padSquare(max(w, h)).resize(size, size)`: the black takes no part in
+     * a sum, and the passes and their rounding are Pillow's.
+     */
+    fun letterbox(size: Int): Img {
+        val side = max(w, h)
+        val (bounds, coeffs, ksize) = precompute(side, size)
+        val half = 1 shl (PRECISION_BITS - 1)
+        val wide = Img(size, h)
+        // The horizontal pass over this image's rows (the square's other rows are black, and stay so).
+        for (y in 0 until h) {
+            val row = y * w
+            for (xx in 0 until size) {
+                val xmin = bounds[2 * xx]
+                if (xmin >= w) break   // from here every column of the square lies in its black part
+                val count = min(bounds[2 * xx + 1], w - xmin)   // the columns that lie in this image
+                var r = half; var g = half; var b = half
+                for (x in 0 until count) {
+                    val k = coeffs[xx * ksize + x]
+                    val p = px[row + xmin + x]
+                    r += ((p shr 16) and 0xff) * k
+                    g += ((p shr 8) and 0xff) * k
+                    b += (p and 0xff) * k
+                }
+                wide.px[y * size + xx] = (clip8(r) shl 16) or (clip8(g) shl 8) or clip8(b)
+            }
+        }
+        return wide.resampleV(side, size)
+    }
+
+    /**
+     * One vertical pass of Pillow's ImagingResample (BILINEAR), from
+     * `inH` rows to `outH`: those of this image (its first `h`), and black
+     * ones beyond them, as where it lies in a square.
+     */
+    private fun resampleV(inH: Int, outH: Int): Img {
+        val (bounds, coeffs, ksize) = precompute(inH, outH)
+        val out = Img(w, outH)
+        val half = 1 shl (PRECISION_BITS - 1)
+        for (y in 0 until outH) {
+            val ymin = bounds[2 * y]
+            if (ymin >= h) break   // from here every row lies in the black part
+            val count = min(bounds[2 * y + 1], h - ymin)   // the rows that lie in this image
+            for (x in 0 until w) {
+                var r = half; var g = half; var b = half
+                for (j in 0 until count) {
+                    val p = px[(ymin + j) * w + x]
+                    val k = coeffs[y * ksize + j]
+                    r += ((p shr 16) and 0xff) * k
+                    g += ((p shr 8) and 0xff) * k
+                    b += (p and 0xff) * k
+                }
+                out.px[y * w + x] = (clip8(r) shl 16) or (clip8(g) shl 8) or clip8(b)
+            }
+        }
         return out
     }
 
@@ -96,18 +153,16 @@ class Img(val w: Int, val h: Int, val px: IntArray = IntArray(w * h)) {
         val x0 = floor(xi).toInt(); val y0 = floor(yi).toInt()
         val dx = xi - x0; val dy = yi - y0
         if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) return 0
-        fun p(x: Int, y: Int) = if (x in 0 until w && y in 0 until h) px[y * w + x] else 0
-        val a = p(x0, y0); val b = p(x0 + 1, y0); val c = p(x0, y0 + 1); val d = p(x0 + 1, y0 + 1)
-        var res = 0
-        for (shift in intArrayOf(16, 8, 0)) {
+        fun at(x: Int, y: Int) = if (x in 0 until w && y in 0 until h) px[y * w + x] else 0
+        val a = at(x0, y0); val b = at(x0 + 1, y0); val c = at(x0, y0 + 1); val d = at(x0 + 1, y0 + 1)
+        fun mixed(shift: Int): Int {
             val va = (a shr shift) and 0xff; val vb = (b shr shift) and 0xff
             val vc = (c shr shift) and 0xff; val vd = (d shr shift) and 0xff
             val top = va + (vb - va) * dx
             val bot = vc + (vd - vc) * dx
-            val v = (top + (bot - top) * dy + 0.5).toInt().coerceIn(0, 255)
-            res = res or (v shl shift)
+            return (top + (bot - top) * dy + 0.5).toInt().coerceIn(0, 255)
         }
-        return res
+        return (mixed(16) shl 16) or (mixed(8) shl 8) or mixed(0)
     }
 
     /** CHW float32, scaled to 0..1 and ImageNet-normalised (writes into `out` at `offset`). */
@@ -123,6 +178,7 @@ class Img(val w: Int, val h: Int, val px: IntArray = IntArray(w * h)) {
 
     companion object {
         private const val PRECISION_BITS = 32 - 8 - 2
+        private val WHITESPACE = Regex("\\s+")
         val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
 
@@ -130,7 +186,7 @@ class Img(val w: Int, val h: Int, val px: IntArray = IntArray(w * h)) {
         fun fromRgb(bytes: ByteArray): Img {
             val end = bytes.indexOf('\n'.code.toByte())
             require(end > 0) { "no size line" }
-            val (w, h) = String(bytes, 0, end).trim().split(Regex("\\s+")).map { it.toInt() }
+            val (w, h) = String(bytes, 0, end).trim().split(WHITESPACE).map { it.toInt() }
             require(w > 0 && h > 0 && bytes.size >= end + 1 + 3 * w * h) { "the image is shorter than $w x $h" }
             val img = Img(w, h)
             for (i in 0 until w * h) {

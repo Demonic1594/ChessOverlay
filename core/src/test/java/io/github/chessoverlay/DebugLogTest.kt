@@ -34,4 +34,28 @@ class DebugLogTest {
             dir.deleteRecursively()
         }
     }
+
+    /** An overlay left on for hours writes more than one file's worth: the log is turned over meanwhile, and both halves are still copied. */
+    @Test fun theFileIsTurnedOverWhileTheOverlayRuns() {
+        val dir = createTempDirectory("log2").toFile()
+        try {
+            DebugLog.init(dir)
+            DebugLog.clear()
+            var i = 0
+            // Well past the half megabyte a file may hold, in messages that differ (so none is held back as a repeat).
+            while (File(dir, "debug.log.1").exists().not() && i < 40_000) DebugLog.i("T", "line ${i++} ${"x".repeat(120)}")
+            assertTrue("turned over after $i lines", File(dir, "debug.log.1").exists())
+            val old = File(dir, "debug.log.1").length()
+            val now = File(dir, "debug.log").length()
+            // The size is looked at only every so many lines, so the file may be that much past its size when it is turned over.
+            assertTrue("the previous file is the larger part: $old and $now", old > 400_000 && old <= 512 * 1024 + 45_000 && now < 45_000)
+            val dump = DebugLog.dump()
+            assertTrue("the dump keeps the last lines", "line ${i - 1} " in dump)
+            assertTrue("and no more than its ${200_000} characters", dump.length <= 200_000)
+            assertTrue("the previous file starts where the log did", File(dir, "debug.log.1").readLines().first().endsWith("I/T: line 0 " + "x".repeat(120)))
+        } finally {
+            DebugLog.clear()
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
+import io.github.chessoverlay.DebugLog
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.exp
@@ -108,6 +109,11 @@ class Recognizer(boardModel: File, locatorModel: File, val mode: RecognizerMode 
         val t0 = System.nanoTime()
         val located = locate(img)
         val find = (System.nanoTime() - t0) / 1_000_000
+        if (!finite(located)) {
+            // A network asked about a picture it was never shown can answer with anything: not a place on the screen.
+            DebugLog.w(TAG, "the locator gave no place on the screen: ${located.joinToString(" ") { "${it[0]},${it[1]}" }}")
+            return Recognition("", false, 0f, 0f, located, 0, drawn = "")
+        }
         // The locator's corners are a little off; the board's own edges say where it is.
         val r = read(img, if (sharpen) BoardEdges.refine(img, located) else located, legality)
         lastTiming = "find ${find} ms, $lastTiming"
@@ -137,7 +143,7 @@ class Recognizer(boardModel: File, locatorModel: File, val mode: RecognizerMode 
     private fun locateOnce(img: Img): List<FloatArray> {
         val side = max(img.w, img.h)
         val x = FloatArray(3 * LOC_SIZE * LOC_SIZE)
-        img.padSquare(side).resize(LOC_SIZE, LOC_SIZE).toTensor(x)
+        img.letterbox(LOC_SIZE).toTensor(x)
         OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1, 3, LOC_SIZE.toLong(), LOC_SIZE.toLong())).use { t ->
             locator.run(mapOf("image" to t)).use { out ->
                 @Suppress("UNCHECKED_CAST")
@@ -149,6 +155,7 @@ class Recognizer(boardModel: File, locatorModel: File, val mode: RecognizerMode 
     }
 
     companion object {
+        private const val TAG = "Recognizer"
         const val BOARD_SIZE = 256
         const val LOC_SIZE = 320
 
@@ -167,6 +174,10 @@ class Recognizer(boardModel: File, locatorModel: File, val mode: RecognizerMode 
 
         fun cornersToBox(c: List<FloatArray>) =
             floatArrayOf(c.minOf { it[0] }, c.minOf { it[1] }, c.maxOf { it[0] }, c.maxOf { it[1] })
+
+        /** Whether the corners lie in a picture at all (not NaN, not off the scale). */
+        private fun finite(corners: List<FloatArray>): Boolean =
+            corners.size == 4 && corners.all { c -> c.size >= 2 && c[0].isFinite() && c[1].isFinite() }
 
         /** Region around a rough box for the locator's second pass. */
         fun refineCrop(img: Img, box: FloatArray, margin: Float = 0.1f): Triple<Img, Int, Int> {

@@ -11,10 +11,11 @@ Building, testing and changing ChessOverlay. What the code does is in [how-it-wo
 | Gradle 8.11.1 | Downloaded by `./gradlew` (the wrapper) |
 | The chessimg2pos v0.2.0 models (`board.onnx`, `locator.onnx`) | The recognizer's tests and the benchmark |
 | Chrome or Chromium, and Python 3 with `python-chess` | Rendering the benchmark boards |
+| Python 3 with `python-chess` (GPL-3.0; used for the test only, nothing of it is in the APK) | The reference for the rules check (`tools/rules/reference.py`) |
 | Python 3 with `onnx` and `onnxruntime` | Quantizing the board model |
 | An engine binary | The built-in engine; the engine's tests |
 
-The models come from the chessimg2pos release: `chessimg2pos-v2-onnx.zip` on <https://github.com/mdicio/chessimg2pos/releases/tag/v0.2.0>. Unpack it into a folder and point `MODELS` at it.
+The models come from the chessimg2pos release: `chessimg2pos-v2-onnx.zip` on <https://github.com/mdicio/chessimg2pos/releases/tag/v0.2.0>. Unpack it into a folder and point `MODELS` at it. A build that does not carry the models downloads that zip in the app; it is checked against the SHA-256 the release lists for it (`ZIP_SHA256` in `ModelStore`) before it is unpacked, so a new release of the models means a new value there.
 
 ## Building
 
@@ -49,11 +50,11 @@ The same values can be given as the environment variables `SIGNING_STORE_FILE`, 
 
 | Command | Runs | Needs |
 |---|---|---|
-| `./gradlew :core:test` | `core`'s tests on the JVM: the rules, UCI parsing, game tracking, change detection, decoding, steady lines, the card's layout, the engine supervisor, the debug log; renders previews of the overlay to `core/build/preview/` | Nothing more; `ENGINE_BIN=/path/to/engine` (with `ENGINE_THREADS`, `ENGINE_SECS`) adds the engine code against a real engine |
+| `./gradlew :core:test` | `core`'s tests on the JVM: the rules, UCI parsing, game tracking, change detection, decoding, steady lines, the game record, the card's layout, the engine supervisor, the debug log; renders previews of the overlay to `core/build/preview/` | Nothing more; `ENGINE_BIN=/path/to/engine` (with `ENGINE_THREADS`, `ENGINE_SECS`) adds the engine code against a real engine; `RULES_REFERENCE=/path/to/file` adds the rules against python-chess (below) |
 | `CORE_ONLY=1 ./gradlew :core:test` | The same, without the Android SDK | JDK only |
 | `./gradlew testDebugUnitTest` | The app's tests on the JVM | See below |
 | `./gradlew connectedDebugAndroidTest` | The app's tests on a device or emulator | See below |
-| `python3 tools/compile.py --run` | Compiles all the Kotlin (core, the app, both test sets) with the standalone Kotlin compiler and runs `core`'s tests | JDK only; see below |
+| `python3 tools/compile.py --run` | Compiles all the Kotlin (core, the app, both test sets) with the standalone Kotlin compiler, runs `core`'s tests, then the app's that need no models, engine or device | JDK only; see below |
 
 ### The app's tests on the JVM
 
@@ -81,9 +82,20 @@ adb shell chmod 644 /data/local/tmp/models/board.onnx models/locator.onnx
 
 The screenshots the tests take are collected under `app/build/outputs/connected_android_test_additional_output/`; CI pulls them and the device's log into `device-out/`.
 
-### What was checked against python-chess
+### What is checked against python-chess
 
-The rules were cross-checked against python-chess on 500 random games played with the app's own move generator: 76,387 positions with 190 castles and 38 captures en passant, and FEN fields (castling, en passant, the halfmove clock), legal moves and outcomes agree on every position. That check is not in the repository.
+The rules (`core`, `chess/Board`) are held against python-chess on games python-chess itself played:
+
+```sh
+python3 -m venv /tmp/rules
+/tmp/rules/bin/pip install "chess==1.11.2"
+/tmp/rules/bin/python tools/rules/reference.py build/rules-reference.txt
+RULES_REFERENCE="$PWD/build/rules-reference.txt" ./gradlew :core:test
+```
+
+`tools/rules/reference.py` plays seeded games with python-chess from the initial position, from positions full of castling, pins and promotions, and from endgames set out at random: about 12,000 positions. For every one it writes the FEN, how the game stands (mate, stalemate, a dead position), the move played, and each legal move with its notation. `RulesCrossCheckTest` replays every game with the app's own moves and compares all of it, line by line; without `RULES_REFERENCE` the test is skipped. The same seeds give the same positions every time, so nothing of it needs room in the repository, and CI runs it with every change.
+
+Two more tests hold the move generator: `MoveGenerationTest` counts the positions reached from six published ones (perft) at depths where a wrong castling rule, a missed pin or a capture en passant that opens a line shows, and sets the generator against its earlier form, square pair by square pair, on thousands of positions from random games and from pieces set out at random.
 
 ## Continuous integration
 
@@ -91,7 +103,7 @@ The workflow **Build APK** (`.github/workflows/build.yml`) runs for pull request
 
 | Job | Runs on | Does |
 |---|---|---|
-| `apk` | `ubuntu-latest` | Downloads the models and bundles the quantized one; renders the benchmark boards; runs `:core:test` and `testDebugUnitTest` with the real models and the benchmark; builds Smotherfish for arm64; builds and uploads the APK |
+| `apk` | `ubuntu-latest` | Downloads the models and bundles the quantized one; renders the benchmark boards; makes the rules reference with python-chess; runs `:core:test` and `testDebugUnitTest` with the real models, the benchmark and that reference; builds Smotherfish for arm64; builds and uploads the APK |
 | `engine-arm64` | `ubuntu-24.04-arm` | Runs the engine from that APK on arm64 hardware with the app's engine code, four threads as on a phone |
 | `device` | `ubuntu-latest`, an x86_64 emulator with Android 14 | Builds Smotherfish for x86_64 and runs the instrumented tests |
 
@@ -150,9 +162,23 @@ The test fails when fewer than half the boards are read right with refined corne
 
 ## Compiling without the Android SDK
 
-`python3 tools/compile.py` compiles the Kotlin of `core`, of the app and of both of its test sets with the standalone Kotlin compiler and Android's `android.jar`, for where the Android Gradle plugin cannot run (on a phone, say). It downloads about 300 MB under `build/toolchain` once, then takes a few seconds. `--run` also runs `core`'s tests, all but the one that renders previews (it needs fonts).
+`python3 tools/compile.py` compiles the Kotlin of `core`, of the app and of both of its test sets with the standalone Kotlin compiler and Android's `android.jar`, for where the Android Gradle plugin cannot run (on a phone, say). It downloads about 300 MB under `build/toolchain` once, then takes a few seconds. `--run` also runs `core`'s tests, all but the one that renders previews (it needs fonts), and then the app's tests that need no models, engine or device: those that need one of them switch themselves off, as under Gradle.
 
-It needs JDK 17 or later and `tools/compile-classpath.txt`, the app's classpaths as Gradle resolves them. The build workflow writes that file as its artifact `compile-classpath`; copy it there when a dependency changes. The script checks that the code compiles: resources are not compiled and nothing of Android runs.
+It needs JDK 17 or later and `tools/compile-classpath.txt`, the app's classpaths as Gradle resolves them. The build workflow writes that file as its artifact `compile-classpath`; copy it there when a dependency changes. The script checks that the code compiles: resources are not compiled and nothing of Android runs. With `RULES_REFERENCE` set in the environment, the rules check runs with the rest.
+
+### The speed of the code paths
+
+Measured on one ARM64 machine with a desktop JVM (not on a phone, in the app), best of several runs, for one position of a middlegame:
+
+| | Before | After |
+|---|---|---|
+| The legal moves of a position | 18 to 26 µs | 2 to 3 µs |
+| The notation of every legal move of it | | 15 to 27 µs |
+| The locator's input from a 1080 x 2400 screen | 24.4 ms, with a 23 MB square made | 14.8 ms, no square made |
+| The locator's input from the crop around the board (1216 x 1352) | 12.9 ms | 10.5 ms |
+| Reading a board in the light of the game (`PositionDecoder`) | | 0.9 ms |
+
+The legal moves are what the game-aware reading and the move seen at once spend most time on. A read that has to find the board on the screen (the first one, and one after the board moved) prepares the locator's input in 25 ms instead of 37, and allocates about 30 MB less; a read at the known corners does not use the locator.
 
 ## Bundling another engine
 
@@ -160,7 +186,7 @@ CI builds Smotherfish from the commit named as `ENGINE_REF` in `.github/workflow
 
 ## Versions and releases
 
-`versionName` and `versionCode` are in `app/build.gradle.kts`. There are no GitHub Releases yet: APKs are the `chessoverlay-apk` artifact of a workflow run.
+`versionName` and `versionCode` are in `app/build.gradle.kts` (0.2.0, 2: the game record, Lichess's thresholds, the checks of the rules). There are no GitHub Releases yet: APKs are the `chessoverlay-apk` artifact of a workflow run.
 
 ## Documentation images
 

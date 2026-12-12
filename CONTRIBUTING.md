@@ -14,4 +14,5 @@ Issues and pull requests are welcome. This page says how to report a problem and
 - Each commit leaves the build and the tests passing, and its message says the same three things.
 - Keep `core` free of Android: what can be tested on the JVM goes there.
 - A change to the recognition says what the benchmark did before and after.
-- CI builds the APK and runs the unit tests, the benchmark, the emulator tests and the engine on arm64 hardware. It should pass before a change is merged.
+- A change to the rules (`chess/Board`) passes the three checks of them: the published node counts, the comparison with the generator's earlier form, and the reference python-chess makes (docs/development.md).
+- CI builds the APK and runs the unit tests, the benchmark, the rules check, the emulator tests and the engine on arm64 hardware. It should pass before a change is merged.

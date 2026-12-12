@@ -7,6 +7,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 
 /**
@@ -104,6 +105,80 @@ class EngineHostTest {
             assertTrue("the user is told: $status", status.any { "restarting" in it })
             assertTrue("what the engine said is logged", "ms info string Using" in log)
             println(log.lines().takeLast(12).joinToString("\n"))
+        }
+        dir.deleteRecursively()
+    }
+
+    /** An engine that goes on searching and never prints a line: the card must not say "Analysing…" for good. */
+    @Test
+    fun anEngineThatSearchsWithoutLinesIsSaidSo() {
+        val dir = createTempDir("nodepth")
+        val bin = File(dir, "nodepth.sh")
+        bin.writeText("""
+            #!/bin/sh
+            while read -r line; do
+              case "${'$'}line" in
+                uci) echo "id name NoDepth"; echo uciok ;;
+                isready) echo readyok ;;
+                go*) echo "info nodes 100 nps 1000 time 100" ;;
+                stop) echo "bestmove 0000" ;;
+                quit) exit 0 ;;
+              esac
+            done
+        """.trimIndent() + "\n")
+        bin.setExecutable(true)
+        val status = CopyOnWriteArrayList<String>()
+        EngineHost(bin, dir, emptyMap(), onUpdate = {}, onStatus = { status.add(it) }, silentMs = 400).use { host ->
+            host.analyse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 1, 0)
+            val until = System.currentTimeMillis() + 10_000
+            while (status.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(50)
+            assertTrue("the user is told: $status", status.any { "gives no lines" in it })
+        }
+        dir.deleteRecursively()
+    }
+
+    /**
+     * An engine that does not answer "stop": what it still prints would
+     * arrive as lines of the next position. It is restarted instead, and
+     * the next position is analysed by the new engine.
+     */
+    @Test
+    fun anEngineThatIgnoresStopIsRestarted() {
+        val dir = createTempDir("deaf")
+        val bin = File(dir, "deaf.sh")
+        // The first search of a process answers with e2e4; a later "go" is answered with h7h5, the line its first search never ended with.
+        bin.writeText("""
+            #!/bin/sh
+            n=0
+            while read -r line; do
+              case "${'$'}line" in
+                uci) echo "id name Deaf"; echo "option name MultiPV type spin default 1 min 1 max 5"; echo uciok ;;
+                isready) echo readyok ;;
+                go*) n=${'$'}((n+1))
+                     if [ "${'$'}n" = 1 ]; then echo "info depth 1 seldepth 1 multipv 1 score cp 20 nodes 30 pv e2e4";
+                     else echo "info depth 1 seldepth 1 multipv 1 score cp 20 nodes 30 pv h7h5"; fi ;;
+                quit) exit 0 ;;
+              esac
+            done
+        """.trimIndent() + "\n")
+        bin.setExecutable(true)
+        val updates = CopyOnWriteArrayList<AnalysisUpdate>()
+        val status = CopyOnWriteArrayList<String>()
+        EngineHost(bin, dir, emptyMap(), onUpdate = { updates.add(it) }, onStatus = { status.add(it) }, silentMs = 60_000).use { host ->
+            fun linesOf(id: Long) = updates.firstOrNull { it.id == id && it.lines.isNotEmpty() }
+            val first = host.analyse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 1, 0)
+            val until = System.currentTimeMillis() + 10_000
+            while (linesOf(first) == null && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue("lines for the first position", linesOf(first) != null)
+            // The engine takes no notice of "stop": its search is given up on after three seconds.
+            val second = host.analyse("4k3/8/8/8/8/8/8/4K2R w - - 0 1", 1, 0)
+            val by = System.currentTimeMillis() + 20_000
+            while (linesOf(second) == null && System.currentTimeMillis() < by) Thread.sleep(20)
+            val secondLines = linesOf(second)
+            assertTrue("lines for the second position; status $status", secondLines != null)
+            assertEquals("the new engine's own line, not the old search's", "e2e4", secondLines!!.lines[0].pv[0])
+            assertEquals(1, host.fallback)
+            assertTrue("the user is told: $status", status.any { "restarting" in it })
         }
         dir.deleteRecursively()
     }
